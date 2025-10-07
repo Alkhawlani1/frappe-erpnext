@@ -773,8 +773,7 @@ def update_company_monthly_sales(company):
 	import json
 
 	from frappe.utils.goal import get_monthly_results
-
-    filter_dict = {"company": company, "status": ["!=", "Draft"], "docstatus": 1}
+	filter_dict = {"company": company, "status": ["!=", "Draft"], "docstatus": 1}
 	month_to_value_dict = get_monthly_results(
 		"Sales Invoice", "base_grand_total", "posting_date", filter_dict, "sum"
 	)
