@@ -1659,7 +1659,7 @@ def get_items_for_material_requests(doc, warehouses=None, get_parent_warehouse_d
 					and doc.get("sub_assembly_items")
 				):
 					item_details = get_raw_materials_of_sub_assembly_items(
-						so_item_details[doc.get("sales_order")].keys() if so_item_details else [],
+						so_item_details[data.get("sales_order")].keys() if so_item_details else [],
 						item_details,
 						company,
 						bom_no,
@@ -1927,7 +1927,7 @@ def get_reserved_qty_for_production_plan(item_code, warehouse):
 		frappe.qb.from_(table)
 		.inner_join(child)
 		.on(table.name == child.parent)
-		.select(Sum(child.required_bom_qty))
+		.select(Sum(child.quantity))
 		.where(
 			(table.docstatus == 1)
 			& (child.item_code == item_code)
