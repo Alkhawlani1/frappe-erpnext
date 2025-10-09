@@ -1,6 +1,8 @@
 # Copyright (c) 2023, Frappe Technologies Pvt. Ltd. and contributors
 # For license information, please see license.txt
 
+import json
+
 import frappe
 from frappe import _, qb
 from frappe.query_builder import Criterion
@@ -82,6 +84,8 @@ class General_Payment_Ledger_Comparison:
 						gle.voucher_no,
 						gle.party_type,
 						gle.party,
+						gle.posting_date,
+						gle.docstatus,
 						outstanding,
 					)
 					.where(
@@ -120,6 +124,8 @@ class General_Payment_Ledger_Comparison:
 						ple.voucher_no,
 						ple.party_type,
 						ple.party,
+						ple.posting_date,
+						ple.docstatus,
 						Sum(ple.amount).as_("outstanding"),
 					)
 					.where(
@@ -129,7 +135,13 @@ class General_Payment_Ledger_Comparison:
 					)
 					.where(Criterion.all(filter_criterion))
 					.groupby(
-						ple.company, ple.account, ple.voucher_type, ple.voucher_no, ple.party_type, ple.party
+						ple.company,
+						ple.account,
+						ple.voucher_type,
+						ple.voucher_no,
+						ple.party_type,
+						ple.party,
+						ple.posting_date,
 					)
 					.run()
 				)
@@ -143,38 +155,80 @@ class General_Payment_Ledger_Comparison:
 			self.gle_balances = set(val.gle) | self.gle_balances
 			self.ple_balances = set(val.ple) | self.ple_balances
 
-		self.variation_in_payment_ledger = self.gle_balances.difference(self.ple_balances)
-		self.variation_in_general_ledger = self.ple_balances.difference(self.gle_balances)
-		self.diff = frappe._dict({})
+		gl_map = {
+			(x[0], x[1], x[2], x[3], x[4], x[5]): {
+				"posting_date": x[6],
+				"docstatus": x[7],
+				"balance": x[8] or 0,
+			}
+			for x in self.gle_balances
+		}
+		pl_map = {
+			(x[0], x[1], x[2], x[3], x[4], x[5]): {
+				"posting_date": x[6],
+				"docstatus": x[7],
+				"balance": x[8] or 0,
+			}
+			for x in self.ple_balances
+		}
 
-		for x in self.variation_in_payment_ledger:
-			self.diff[(x[0], x[1], x[2], x[3], x[4], x[5])] = frappe._dict({"gl_balance": x[6]})
+		self.diff = frappe._dict()
+		all_keys = set(gl_map.keys()) | set(pl_map.keys())
 
-		for x in self.variation_in_general_ledger:
-			self.diff.setdefault(
-				(x[0], x[1], x[2], x[3], x[4], x[5]), frappe._dict({"gl_balance": 0.0})
-			).update(frappe._dict({"pl_balance": x[6]}))
+		for key in all_keys:
+			gl_entry = gl_map.get(key, {})
+			pl_entry = pl_map.get(key, {})
+
+			gl_balance = gl_entry.get("balance", 0)
+			pl_balance = pl_entry.get("balance", 0)
+			posting_date = gl_entry.get("posting_date") or pl_entry.get("posting_date")
+			docstatus = gl_entry.get("docstatus") or pl_entry.get("docstatus")
+
+			self.diff[
+				(posting_date, key[0], key[1], key[2], key[3], docstatus, key[4], key[5])
+			] = frappe._dict(
+				{
+					"gl_balance": gl_balance,
+					"pl_balance": pl_balance,
+				}
+			)
 
 	def generate_data(self):
 		self.data = []
 		for key, val in self.diff.items():
-			self.data.append(
-				frappe._dict(
-					{
-						"company": key[0],
-						"account": key[1],
-						"voucher_type": key[2],
-						"voucher_no": key[3],
-						"party_type": key[4],
-						"party": key[5],
-						"gl_balance": val.gl_balance,
-						"pl_balance": val.pl_balance,
-					}
+			difference = (val.gl_balance or 0) - (val.pl_balance or 0)
+
+			if abs(difference) != 0:
+				self.data.append(
+					frappe._dict(
+						{
+							"posting_date": key[0],
+							"company": key[1],
+							"account": key[2],
+							"voucher_type": key[3],
+							"voucher_no": key[4],
+							"docstatus": key[5],
+							"party_type": key[6],
+							"party": key[7],
+							"gl_balance": val.gl_balance,
+							"pl_balance": val.pl_balance,
+							"difference": difference,
+						}
+					)
 				)
-			)
 
 	def get_columns(self):
 		self.columns = []
+
+		self.columns.append(
+			dict(
+				label=_("Posting Date"),
+				fieldname="posting_date",
+				fieldtype="Date",
+				width="100",
+			)
+		)
+
 		self.columns.append(
 			dict(
 				label=_("Company"),
@@ -211,6 +265,15 @@ class General_Payment_Ledger_Comparison:
 				fieldtype="Dynamic Link",
 				options="voucher_type",
 				width="100",
+			)
+		)
+
+		self.columns.append(
+			dict(
+				label=_("Status"),
+				fieldname="docstatus",
+				fieldtype="Data",
+				width="80",
 			)
 		)
 
@@ -253,6 +316,16 @@ class General_Payment_Ledger_Comparison:
 			)
 		)
 
+		self.columns.append(
+			dict(
+				label=_("Difference"),
+				fieldname="difference",
+				fieldtype="Currency",
+				options="Company:company:default_currency",
+				width="100",
+			)
+		)
+
 	def run(self):
 		self.get_accounts()
 		self.generate_filters()
@@ -271,4 +344,26 @@ def execute(filters=None):
 	rpt = General_Payment_Ledger_Comparison(filters)
 	columns, data = rpt.run()
 
+	status_map = {0: "Draft", 1: "Submitted", 2: "Cancelled"}
+	for row in data:
+		if "docstatus" in row:
+			row["docstatus"] = status_map.get(row["docstatus"], row["docstatus"])
+
 	return columns, data
+
+
+@frappe.whitelist()
+def repost_ledger(docs, delete_existing=0, company=None):
+	docs = json.loads(docs) if isinstance(docs, str) else docs
+	delete_existing = int(delete_existing)
+
+	ral = frappe.new_doc("Repost Accounting Ledger")
+	ral.company = company
+	ral.delete_cancelled_entries = delete_existing
+
+	for doc in docs:
+		ral.append("vouchers", {"voucher_type": doc.get("voucher_type"), "voucher_no": doc.get("voucher_no")})
+
+	ral.insert()
+	ral.submit()
+	return ral.name
